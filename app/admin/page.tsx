@@ -81,7 +81,7 @@ export default function AdminPage() {
 	}, []);
 	useEffect(() => { if (token) fetchVideos(); }, [token, fetchVideos]);
 
-	// ── UPLOAD ──
+	// ── UPLOAD (3 étapes : signed URLs → upload direct → confirm) ──
 	const handleUpload = async () => {
 		setUploadError(""); setUploadSuccess("");
 		if (!uploadTitle.trim()) { setUploadError("Le titre est requis."); return; }
@@ -89,11 +89,49 @@ export default function AdminPage() {
 		if (!thumbFile) { setUploadError("Sélectionne une thumbnail."); return; }
 		setUploading(true);
 		try {
-			const fd = new FormData();
-			fd.append("title", uploadTitle.trim()); fd.append("video", videoFile); fd.append("thumbnail", thumbFile);
-			const res = await fetch("/api/admin/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd });
-			const data = await res.json();
-			if (!res.ok) { setUploadError(data.error || "Échec."); return; }
+			const videoExt = videoFile.name.split(".").pop() || "mp4";
+			const thumbExt = thumbFile.name.split(".").pop() || "jpg";
+
+			// Étape 1 : récupérer les signed URLs
+			setUploadError(""); setUploadSuccess("");
+			const step1 = await fetch("/api/admin/upload", {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+				body: JSON.stringify({ title: uploadTitle.trim(), videoExt, thumbExt }),
+			});
+			const urls = await step1.json();
+			if (!step1.ok) { setUploadError(urls.error || "Échec étape 1."); return; }
+
+			// Étape 2a : upload vidéo directement vers Supabase
+			const videoUp = await fetch(urls.videoUploadUrl, {
+				method: "PUT",
+				headers: { "Content-Type": videoFile.type },
+				body: videoFile,
+			});
+			if (!videoUp.ok) { setUploadError("Échec upload vidéo vers Supabase."); return; }
+
+			// Étape 2b : upload thumbnail directement vers Supabase
+			const thumbUp = await fetch(urls.thumbUploadUrl, {
+				method: "PUT",
+				headers: { "Content-Type": thumbFile.type },
+				body: thumbFile,
+			});
+			if (!thumbUp.ok) { setUploadError("Échec upload thumbnail vers Supabase."); return; }
+
+			// Étape 3 : confirmer et enregistrer en base
+			const step3 = await fetch("/api/admin/confirm", {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+				body: JSON.stringify({
+					id: urls.id,
+					title: uploadTitle.trim(),
+					videoPublicUrl: urls.videoPublicUrl,
+					thumbPublicUrl: urls.thumbPublicUrl,
+				}),
+			});
+			const confirm = await step3.json();
+			if (!step3.ok) { setUploadError(confirm.error || "Échec confirmation."); return; }
+
 			setUploadSuccess(`"${uploadTitle}" uploadée !`);
 			setUploadTitle(""); setVideoFile(null); setThumbFile(null);
 			if (videoInputRef.current) videoInputRef.current.value = "";
